@@ -167,7 +167,7 @@ TEST(ArrayInsertion, ElementAliasesRemainValidAcrossInsertions) {
     EXPECT_EQ(shifts_in_place[3], 3);
 }
 
-TEST(ArrayRemoval, RemovesFirstMiddleAndLastElementsInPlace) {
+TEST(ArrayRemoval, RemovesFirstMiddleAndLastElements) {
     Array<int> values(8);
     for (int value = 1; value <= 5; ++value) {
         values.insert(value);
@@ -327,7 +327,7 @@ TEST(ArrayStrings, GrowthPreservesLongStrings) {
     }
 }
 
-TEST(ArrayStrings, AliasedInsertWorksWithGrowthAndInPlaceShift) {
+TEST(ArrayStrings, AliasedInsertWorksWithAndWithoutGrowth) {
     const std::string first(200, 'a');
     const std::string second(200, 'b');
     Array<std::string> values(2);
@@ -437,59 +437,147 @@ TEST(ArrayExceptions, CopyConstructionGrowthAndAssignmentCleanUpOnFailure) {
     EXPECT_EQ(ThrowingCopy::live_count, 0);
 }
 
-TEST(ArrayExceptions, FailedInPlaceInsertKeepsLiveObjectsConsistent) {
+TEST(ArrayExceptions, FailedInsertPreservesOriginalArray) {
+    const std::vector<std::pair<int, int>> insert_cases{
+        {3, 0}, {3, 1}, {3, 3}, {6, 0}, {6, 1}, {6, 3}};
+    for (const auto& [capacity, position] : insert_cases) {
+        const int last_copy_budget = capacity == 6 && position == 3 ? 1 : 4;
+        for (int copy_budget = 0; copy_budget <= last_copy_budget;
+             ++copy_budget) {
+            SCOPED_TRACE("capacity=" + std::to_string(capacity)
+                         + ", position=" + std::to_string(position)
+                         + ", copy_budget=" + std::to_string(copy_budget));
+            ASSERT_EQ(ThrowingCopy::live_count, 0);
+            {
+                ThrowingCopy first(1);
+                ThrowingCopy second(2);
+                ThrowingCopy third(3);
+                ThrowingCopy incoming(9);
+                Array<ThrowingCopy> values(capacity);
+                values.insert(first);
+                values.insert(second);
+                values.insert(third);
+
+                const int original_live_count = ThrowingCopy::live_count;
+                const auto* original_data = &values[0];
+                ThrowingCopy::copies_before_throw = copy_budget;
+                EXPECT_THROW(values.insert(position, incoming),
+                             std::runtime_error);
+                ThrowingCopy::copies_before_throw = -1;
+
+                ASSERT_EQ(values.size(), 3);
+                EXPECT_EQ(&values[0], original_data);
+                EXPECT_EQ(values[0].value, 1);
+                EXPECT_EQ(values[1].value, 2);
+                EXPECT_EQ(values[2].value, 3);
+                EXPECT_EQ(ThrowingCopy::live_count, original_live_count);
+
+                EXPECT_EQ(values.insert(position, incoming), position);
+                std::vector<int> expected{1, 2, 3};
+                expected.insert(expected.begin() + position, 9);
+                ASSERT_EQ(values.size(), expected.size());
+                for (int index = 0; index < values.size(); ++index) {
+                    EXPECT_EQ(values[index].value, expected[index]);
+                }
+                EXPECT_EQ(ThrowingCopy::live_count,
+                          original_live_count + 1);
+            }
+            EXPECT_EQ(ThrowingCopy::live_count, 0);
+        }
+    }
+
     ASSERT_EQ(ThrowingCopy::live_count, 0);
     {
         ThrowingCopy first(1);
         ThrowingCopy second(2);
         ThrowingCopy third(3);
-        ThrowingCopy incoming(9);
         Array<ThrowingCopy> values(6);
         values.insert(first);
         values.insert(second);
         values.insert(third);
 
-        ThrowingCopy::copies_before_throw = 2;
-        EXPECT_THROW(values.insert(0, incoming), std::runtime_error);
+        const int original_live_count = ThrowingCopy::live_count;
+        const auto* original_data = &values[0];
+        ThrowingCopy::copies_before_throw = 4;
+        EXPECT_THROW(values.insert(0, values[2]), std::runtime_error);
         ThrowingCopy::copies_before_throw = -1;
 
-        ASSERT_EQ(values.size(), 2);
+        ASSERT_EQ(values.size(), 3);
+        EXPECT_EQ(&values[0], original_data);
         EXPECT_EQ(values[0].value, 1);
         EXPECT_EQ(values[1].value, 2);
-        EXPECT_EQ(ThrowingCopy::live_count, values.size() + 4);
+        EXPECT_EQ(values[2].value, 3);
+        EXPECT_EQ(ThrowingCopy::live_count, original_live_count);
 
-        values.insert(2, incoming);
-        EXPECT_EQ(values.size(), 3);
-        EXPECT_EQ(ThrowingCopy::live_count, values.size() + 4);
+        EXPECT_EQ(values.insert(0, values[2]), 0);
+        ASSERT_EQ(values.size(), 4);
+        EXPECT_EQ(values[0].value, 3);
+        EXPECT_EQ(values[1].value, 1);
+        EXPECT_EQ(values[2].value, 2);
+        EXPECT_EQ(values[3].value, 3);
+        EXPECT_EQ(ThrowingCopy::live_count, original_live_count + 1);
     }
     EXPECT_EQ(ThrowingCopy::live_count, 0);
 }
 
-TEST(ArrayExceptions, FailedRemoveKeepsLiveObjectsConsistent) {
-    ASSERT_EQ(ThrowingCopy::live_count, 0);
-    {
-        ThrowingCopy first(1);
-        ThrowingCopy second(2);
-        ThrowingCopy third(3);
-        ThrowingCopy incoming(9);
-        Array<ThrowingCopy> values(4);
-        values.insert(first);
-        values.insert(second);
-        values.insert(third);
+TEST(ArrayExceptions, FailedRemovePreservesOriginalArray) {
+    for (int position = 0; position < 3; ++position) {
+        for (int copy_budget = 0; copy_budget <= 1; ++copy_budget) {
+            SCOPED_TRACE("position=" + std::to_string(position)
+                         + ", copy_budget=" + std::to_string(copy_budget));
+            ASSERT_EQ(ThrowingCopy::live_count, 0);
+            {
+                ThrowingCopy first(1);
+                ThrowingCopy second(2);
+                ThrowingCopy third(3);
+                Array<ThrowingCopy> values(6);
+                values.insert(first);
+                values.insert(second);
+                values.insert(third);
 
-        ThrowingCopy::copies_before_throw = 0;
-        EXPECT_THROW(values.remove(1), std::runtime_error);
-        ThrowingCopy::copies_before_throw = -1;
+                const int original_live_count = ThrowingCopy::live_count;
+                const auto* original_data = &values[0];
+                ThrowingCopy::copies_before_throw = copy_budget;
+                EXPECT_THROW(values.remove(position), std::runtime_error);
+                ThrowingCopy::copies_before_throw = -1;
 
-        ASSERT_EQ(values.size(), 1);
-        EXPECT_EQ(values[0].value, 1);
-        EXPECT_EQ(ThrowingCopy::live_count, values.size() + 4);
+                ASSERT_EQ(values.size(), 3);
+                EXPECT_EQ(&values[0], original_data);
+                EXPECT_EQ(values[0].value, 1);
+                EXPECT_EQ(values[1].value, 2);
+                EXPECT_EQ(values[2].value, 3);
+                EXPECT_EQ(ThrowingCopy::live_count, original_live_count);
 
-        values.insert(incoming);
-        EXPECT_EQ(values.size(), 2);
-        EXPECT_EQ(ThrowingCopy::live_count, values.size() + 4);
+                values.remove(position);
+                const std::vector<int> expected_before_remove{1, 2, 3};
+                std::vector<int> expected = expected_before_remove;
+                expected.erase(expected.begin() + position);
+                ASSERT_EQ(values.size(), expected.size());
+                for (int index = 0; index < values.size(); ++index) {
+                    EXPECT_EQ(values[index].value, expected[index]);
+                }
+                EXPECT_EQ(ThrowingCopy::live_count,
+                          original_live_count - 1);
+            }
+            EXPECT_EQ(ThrowingCopy::live_count, 0);
+        }
     }
-    EXPECT_EQ(ThrowingCopy::live_count, 0);
+}
+
+TEST(ArrayRemoval, InvalidIndicesThrowOutOfRange) {
+    Array<int> empty;
+    EXPECT_THROW(empty.remove(0), std::out_of_range);
+
+    Array<int> values(3);
+    values.insert(1);
+    values.insert(2);
+    values.insert(3);
+    EXPECT_THROW(values.remove(-1), std::out_of_range);
+    EXPECT_THROW(values.remove(values.size()), std::out_of_range);
+    ASSERT_EQ(values.size(), 3);
+    EXPECT_EQ(values[0], 1);
+    EXPECT_EQ(values[1], 2);
+    EXPECT_EQ(values[2], 3);
 }
 
 TEST(ArrayExceptions, IteratorSetUsesAssignmentAndPreservesSizeOnFailure) {
