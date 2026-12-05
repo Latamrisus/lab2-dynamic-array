@@ -14,6 +14,93 @@ class Array final {
     static_assert(alignof(T) <= alignof(std::max_align_t),
                   "Array storage from malloc does not support over-aligned T");
 
+private:
+    T* data_;
+    int size_;
+    int capacity_;
+
+    void swap(Array& other) noexcept {
+        using std::swap;
+        swap(data_, other.data_);
+        swap(size_, other.size_);
+        swap(capacity_, other.capacity_);
+    }
+
+    static T* allocate(int count) {
+        if (count == 0) {
+            return nullptr;
+        }
+        if (static_cast<std::size_t>(count) >
+            static_cast<std::size_t>(-1) / sizeof(T)) {
+            throw std::length_error("Array allocation is too large");
+        }
+        void* storage = std::malloc(static_cast<std::size_t>(count) * sizeof(T));
+        if (storage == nullptr) {
+            throw std::bad_alloc();
+        }
+        return static_cast<T*>(storage);
+    }
+
+    static void construct(T* destination, const T& value) {
+        ::new (static_cast<void*>(destination)) T(value);
+    }
+
+    static void relocate(T* destination, T& value) {
+        ::new (static_cast<void*>(destination)) T(std::move_if_noexcept(value));
+    }
+
+    static void destroy(T* object) noexcept { object->~T(); }
+
+    static void destroyRange(T* first, int count) noexcept {
+        for (int i = count - 1; i >= 0; --i) {
+            destroy(first + i);
+        }
+    }
+
+    void release() noexcept {
+        destroyRange(data_, size_);
+        std::free(data_);
+        data_ = nullptr;
+        size_ = 0;
+        capacity_ = 0;
+    }
+
+    int doubledCapacity() const {
+        if (capacity_ == 0) {
+            return 1;
+        }
+        if (capacity_ > INT_MAX / 2) {
+            throw std::length_error("Array capacity cannot grow further");
+        }
+        return capacity_ * 2;
+    }
+
+    int rebuildAndInsert(int index, T& candidate, int newCapacity) {
+        T* newData = allocate(newCapacity);
+        int built = 0;
+        try {
+            for (int i = 0; i < index; ++i, ++built) {
+                relocate(newData + built, data_[i]);
+            }
+            relocate(newData + built, candidate);
+            ++built;
+            for (int i = index; i < size_; ++i, ++built) {
+                relocate(newData + built, data_[i]);
+            }
+        } catch (...) {
+            destroyRange(newData, built);
+            std::free(newData);
+            throw;
+        }
+
+        destroyRange(data_, size_);
+        std::free(data_);
+        data_ = newData;
+        capacity_ = newCapacity;
+        size_ = built;
+        return index;
+    }
+
 public:
     class Iterator;
     class ConstIterator;
@@ -73,12 +160,14 @@ public:
     int insert(const T& value) { return insert(size_, value); }
 
     int insert(int index, const T& value) {
-        assert(index >= 0 && index <= size_);
+        if (index < 0 || index > size_) {
+            throw std::out_of_range("Array insertion index is out of range");
+        }
 
         T candidate(value);
 
         if (size_ == capacity_) {
-            return growAndInsert(index, candidate);
+            return rebuildAndInsert(index, candidate, doubledCapacity());
         }
 
         if (index == size_) {
@@ -87,51 +176,33 @@ public:
             return index;
         }
 
-        const int oldSize = size_;
-        relocate(data_ + oldSize, data_[oldSize - 1]);
-
-        for (int destination = oldSize - 1; destination > index; --destination) {
-            destroy(data_ + destination);
-            try {
-                relocate(data_ + destination, data_[destination - 1]);
-            } catch (...) {
-                destroyRange(data_ + destination + 1,
-                             oldSize - destination);
-                size_ = destination;
-                throw;
-            }
-        }
-
-        destroy(data_ + index);
-        try {
-            relocate(data_ + index, candidate);
-        } catch (...) {
-            destroyRange(data_ + index + 1, oldSize - index);
-            size_ = index;
-            throw;
-        }
-
-        size_ = oldSize + 1;
-        return index;
+        return rebuildAndInsert(index, candidate, capacity_);
     }
 
     void remove(int index) {
-        assert(index >= 0 && index < size_);
-
-        destroy(data_ + index);
-        int hole = index;
-        for (int source = index + 1; source < size_; ++source) {
-            try {
-                relocate(data_ + hole, data_[source]);
-            } catch (...) {
-                destroyRange(data_ + source, size_ - source);
-                size_ = hole;
-                throw;
-            }
-            destroy(data_ + source);
-            hole = source;
+        if (index < 0 || index >= size_) {
+            throw std::out_of_range("Array removal index is out of range");
         }
-        --size_;
+
+        T* newData = allocate(capacity_);
+        int built = 0;
+        try {
+            for (int i = 0; i < size_; ++i) {
+                if (i != index) {
+                    relocate(newData + built, data_[i]);
+                    ++built;
+                }
+            }
+        } catch (...) {
+            destroyRange(newData, built);
+            std::free(newData);
+            throw;
+        }
+
+        destroyRange(data_, size_);
+        std::free(data_);
+        data_ = newData;
+        size_ = built;
     }
 
     T& operator[](int index) {
@@ -204,94 +275,6 @@ public:
             return index_ >= 0 && index_ < owner_->size_;
         }
     };
-
-private:
-    T* data_;
-    int size_;
-    int capacity_;
-
-    void swap(Array& other) noexcept {
-        using std::swap;
-        swap(data_, other.data_);
-        swap(size_, other.size_);
-        swap(capacity_, other.capacity_);
-    }
-
-    static T* allocate(int count) {
-        if (count == 0) {
-            return nullptr;
-        }
-        if (static_cast<std::size_t>(count) >
-            static_cast<std::size_t>(-1) / sizeof(T)) {
-            throw std::length_error("Array allocation is too large");
-        }
-        void* storage = std::malloc(static_cast<std::size_t>(count) * sizeof(T));
-        if (storage == nullptr) {
-            throw std::bad_alloc();
-        }
-        return static_cast<T*>(storage);
-    }
-
-    static void construct(T* destination, const T& value) {
-        ::new (static_cast<void*>(destination)) T(value);
-    }
-
-    static void relocate(T* destination, T& value) {
-        ::new (static_cast<void*>(destination)) T(std::move_if_noexcept(value));
-    }
-
-    static void destroy(T* object) noexcept { object->~T(); }
-
-    static void destroyRange(T* first, int count) noexcept {
-        for (int i = count - 1; i >= 0; --i) {
-            destroy(first + i);
-        }
-    }
-
-    void release() noexcept {
-        destroyRange(data_, size_);
-        std::free(data_);
-        data_ = nullptr;
-        size_ = 0;
-        capacity_ = 0;
-    }
-
-    int doubledCapacity() const {
-        if (capacity_ == 0) {
-            return 1;
-        }
-        if (capacity_ > INT_MAX / 2) {
-            throw std::length_error("Array capacity cannot grow further");
-        }
-        return capacity_ * 2;
-    }
-
-    int growAndInsert(int index, T& candidate) {
-        const int newCapacity = doubledCapacity();
-        T* newData = allocate(newCapacity);
-        int built = 0;
-        try {
-            for (int i = 0; i < index; ++i, ++built) {
-                relocate(newData + built, data_[i]);
-            }
-            relocate(newData + built, candidate);
-            ++built;
-            for (int i = index; i < size_; ++i, ++built) {
-                relocate(newData + built, data_[i]);
-            }
-        } catch (...) {
-            destroyRange(newData, built);
-            std::free(newData);
-            throw;
-        }
-
-        destroyRange(data_, size_);
-        std::free(data_);
-        data_ = newData;
-        capacity_ = newCapacity;
-        size_ = built;
-        return index;
-    }
 
 };
 
